@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Lector QR</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#1a73e8">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Lector QR">
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f8; color: #222;
+           min-height: 100vh; display: flex; flex-direction: column; }
+    header { background: #1a73e8; color: #fff; padding: 18px; text-align: center;
+             font-size: 22px; font-weight: bold; }
+    main { flex: 1; padding: 20px; text-align: center; }
+    #reader { width: 100%; max-width: 420px; margin: 0 auto; border-radius: 14px;
+              overflow: hidden; background: #000; display: none; }
+    .btn { display: block; width: 100%; max-width: 420px; margin: 20px auto 0; padding: 22px;
+           font-size: 22px; font-weight: bold; border: 0; border-radius: 14px; color: #fff;
+           background: #1a73e8; box-shadow: 0 4px 10px rgba(0,0,0,.15); }
+    .btn:active { transform: scale(.98); }
+    .btn.gris { background: #6c757d; font-size: 18px; padding: 14px; }
+    #msg { max-width: 420px; margin: 20px auto 0; padding: 16px; border-radius: 12px;
+           font-size: 19px; display: none; word-break: break-word; }
+    .ok { background: #d4edda; color: #155724; }
+    .err { background: #f8d7da; color: #721c24; }
+    .info { background: #e2e3e5; color: #383d41; }
+    h3 { max-width: 420px; margin: 28px auto 8px; text-align: left; font-size: 16px; color: #555; }
+    ul { list-style: none; padding: 0; max-width: 420px; margin: 0 auto; text-align: left; }
+    li { background: #fff; padding: 10px 12px; border-radius: 8px; margin-bottom: 6px;
+         font-size: 15px; display: flex; justify-content: space-between; gap: 10px; }
+    li span:last-child { color: #888; white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <header>📷 Lector QR</header>
+  <main>
+    <div id="reader"></div>
+    <button id="btnEscanear" class="btn" onclick="abrirCamara()">ESCANEAR QR</button>
+    <button id="btnCancelar" class="btn gris" onclick="cerrarCamara()" style="display:none">Cancelar</button>
+    <div id="msg"></div>
+
+    <h3>Últimos registros en este teléfono</h3>
+    <ul id="lista"></ul>
+  </main>
+
+  <script>
+    // ====== CONFIGURACIÓN ======
+    const URL_SCRIPT = 'https://script.google.com/macros/s/AKfycbzOZ2CSuA4pVVa31-Ek8PQ7wAS1Muv4Dpilt-uYlC1itFsjuyXY1Ij5DkPfjzF0BWLP/exec';
+    const CLAVE = 'accesos2026';   // debe ser igual a la del Apps Script
+
+    let lector = null;
+    let leyendo = false;
+
+    function mostrar(texto, tipo) {
+      const m = document.getElementById('msg');
+      m.textContent = texto;
+      m.className = tipo;
+      m.style.display = 'block';
+    }
+
+    function botones(camaraAbierta) {
+      document.getElementById('reader').style.display = camaraAbierta ? 'block' : 'none';
+      document.getElementById('btnEscanear').style.display = camaraAbierta ? 'none' : 'block';
+      document.getElementById('btnCancelar').style.display = camaraAbierta ? 'block' : 'none';
+    }
+
+    // Al tocar el botón: abre la cámara trasera
+    function abrirCamara() {
+      document.getElementById('msg').style.display = 'none';
+      botones(true);
+      leyendo = false;
+      lector = new Html5Qrcode('reader');
+      lector.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: { width: 250, height: 250 } },
+        alLeer
+      ).catch(err => {
+        botones(false);
+        mostrar('No se pudo abrir la cámara. Revise que dio permiso de cámara a esta página. (' +
+                (err && err.name ? err.name : err) + ')', 'err');
+      });
+    }
+
+    function cerrarCamara() {
+      if (lector) {
+        lector.stop().catch(() => {}).finally(() => { lector.clear(); lector = null; });
+      }
+      botones(false);
+    }
+
+    // Cuando detecta un QR
+    function alLeer(codigo) {
+      if (leyendo) return;
+      leyendo = true;
+      if (navigator.vibrate) navigator.vibrate(150);
+      cerrarCamara();
+      enviar(codigo);
+    }
+
+    // Manda el código al Google Sheet
+    function enviar(codigo) {
+      mostrar('Registrando: ' + codigo + ' …', 'info');
+      fetch(URL_SCRIPT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ clave: CLAVE, codigo: codigo })
+      })
+      .then(r => r.json())
+      .then(r => {
+        if (r.ok) {
+          mostrar('✔ Registrado\n' + codigo + '\n' + r.fecha, 'ok');
+          agregarHistorial(codigo, r.fecha);
+        } else {
+          mostrar('✖ No se registró: ' + r.error, 'err');
+        }
+      })
+      .catch(() => mostrar('✖ Sin conexión. Revise el internet e intente de nuevo.', 'err'));
+    }
+
+    // Historial local (solo para ver en el teléfono)
+    function agregarHistorial(codigo, fecha) {
+      let h = [];
+      try { h = JSON.parse(localStorage.getItem('historialQR') || '[]'); } catch (e) {}
+      h.unshift({ codigo, fecha });
+      h = h.slice(0, 10);
+      try { localStorage.setItem('historialQR', JSON.stringify(h)); } catch (e) {}
+      pintarHistorial(h);
+    }
+
+    function pintarHistorial(h) {
+      if (!h) { try { h = JSON.parse(localStorage.getItem('historialQR') || '[]'); } catch (e) { h = []; } }
+      const ul = document.getElementById('lista');
+      ul.innerHTML = '';
+      if (!h.length) { ul.innerHTML = '<li><span>Aún no hay registros</span></li>'; return; }
+      h.forEach(x => {
+        const li = document.createElement('li');
+        const a = document.createElement('span'); a.textContent = x.codigo;
+        const b = document.createElement('span'); b.textContent = x.fecha;
+        li.append(a, b); ul.appendChild(li);
+      });
+    }
+
+    pintarHistorial();
+    document.getElementById('msg').style.whiteSpace = 'pre-line';
+
+    // Permite instalar la app en el teléfono
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+  </script>
+</body>
+</html>
