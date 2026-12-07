@@ -44,7 +44,7 @@
     <button id="btnCancelar" class="btn gris" onclick="cerrarCamara()" style="display:none">Cancelar</button>
     <div id="msg"></div>
 
-    <h3>Últimos registros en este teléfono</h3>
+    <h3>Últimos registros (⏳ enviando · ✔ guardado en el Sheet)</h3>
     <ul id="lista"></ul>
   </main>
 
@@ -93,59 +93,107 @@
       botones(false);
     }
 
-    // Cuando detecta un QR
+    // ====== Cuando detecta un QR: confirma AL INSTANTE ======
     function alLeer(codigo) {
       if (leyendo) return;
       leyendo = true;
       if (navigator.vibrate) navigator.vibrate(150);
+      beep();
       cerrarCamara();
-      enviar(codigo);
+
+      const ahora = new Date();
+      const hora = ahora.toLocaleTimeString('es-CR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      mostrar('✔ Leído: ' + codigo + '\n' + hora, 'ok');
+
+      // Se guarda en la cola y se envía por detrás (no hay que esperar)
+      const item = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+                     codigo: codigo, hora: hora, estado: 'pendiente' };
+      const h = leerHistorial();
+      h.unshift(item);
+      guardarHistorial(h);
+      procesarCola();
     }
 
-    // Manda el código al Google Sheet
-    function enviar(codigo) {
-      mostrar('Registrando: ' + codigo + ' …', 'info');
-      fetch(URL_SCRIPT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ clave: CLAVE, codigo: codigo })
-      })
-      .then(r => r.json())
-      .then(r => {
-        if (r.ok) {
-          mostrar('✔ Registrado\n' + codigo + '\n' + r.fecha, 'ok');
-          agregarHistorial(codigo, r.fecha);
-        } else {
-          mostrar('✖ No se registró: ' + r.error, 'err');
+    // Sonido corto de confirmación
+    function beep() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = ctx.createOscillator(); const g = ctx.createGain();
+        o.frequency.value = 1200; o.connect(g); g.connect(ctx.destination);
+        g.gain.value = 0.15; o.start(); o.stop(ctx.currentTime + 0.12);
+      } catch (e) {}
+    }
+
+    // ====== Cola de envío: manda al Sheet uno por uno, en segundo plano ======
+    let enviando = false;
+    async function procesarCola() {
+      if (enviando) return;
+      enviando = true;
+      try {
+        while (true) {
+          const h = leerHistorial();
+          const item = h.find(x => x.estado === 'pendiente');
+          if (!item) break;
+          try {
+            const resp = await fetch(URL_SCRIPT, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ clave: CLAVE, codigo: item.codigo })
+            });
+            const r = await resp.json();
+            marcar(item.id, r.ok ? 'ok' : 'error', r.ok ? '' : r.error);
+          } catch (e) {
+            break;   // sin internet: se reintenta luego
+          }
         }
-      })
-      .catch(() => mostrar('✖ Sin conexión. Revise el internet e intente de nuevo.', 'err'));
+      } finally {
+        enviando = false;
+      }
     }
 
-    // Historial local (solo para ver en el teléfono)
-    function agregarHistorial(codigo, fecha) {
-      let h = [];
-      try { h = JSON.parse(localStorage.getItem('historialQR') || '[]'); } catch (e) {}
-      h.unshift({ codigo, fecha });
-      h = h.slice(0, 10);
-      try { localStorage.setItem('historialQR', JSON.stringify(h)); } catch (e) {}
+    function marcar(id, estado, error) {
+      const h = leerHistorial();
+      const x = h.find(i => i.id === id);
+      if (x) { x.estado = estado; x.error = error; }
+      guardarHistorial(h);
+      if (estado === 'error') mostrar('✖ No se registró ' + x.codigo + ': ' + error, 'err');
+    }
+
+    // Reintenta lo pendiente al volver el internet, al abrir la app y cada 20 s
+    window.addEventListener('online', procesarCola);
+    setInterval(procesarCola, 20000);
+
+    // ====== Historial en el teléfono ======
+    function leerHistorial() {
+      try { return JSON.parse(localStorage.getItem('historialQR2') || '[]'); } catch (e) { return memoria; }
+    }
+    let memoria = [];
+    function guardarHistorial(h) {
+      // Guarda los últimos 10 ya enviados + todos los pendientes
+      const pend = h.filter(x => x.estado === 'pendiente');
+      const resto = h.filter(x => x.estado !== 'pendiente').slice(0, 10);
+      h = h.filter(x => pend.includes(x) || resto.includes(x));
+      memoria = h;
+      try { localStorage.setItem('historialQR2', JSON.stringify(h)); } catch (e) {}
       pintarHistorial(h);
     }
 
     function pintarHistorial(h) {
-      if (!h) { try { h = JSON.parse(localStorage.getItem('historialQR') || '[]'); } catch (e) { h = []; } }
+      h = h || leerHistorial();
       const ul = document.getElementById('lista');
       ul.innerHTML = '';
       if (!h.length) { ul.innerHTML = '<li><span>Aún no hay registros</span></li>'; return; }
+      const iconos = { pendiente: '⏳', ok: '✔', error: '✖' };
       h.forEach(x => {
         const li = document.createElement('li');
-        const a = document.createElement('span'); a.textContent = x.codigo;
-        const b = document.createElement('span'); b.textContent = x.fecha;
+        const a = document.createElement('span'); a.textContent = iconos[x.estado] + ' ' + x.codigo;
+        const b = document.createElement('span'); b.textContent = x.hora;
         li.append(a, b); ul.appendChild(li);
       });
     }
 
     pintarHistorial();
+    procesarCola();
     document.getElementById('msg').style.whiteSpace = 'pre-line';
 
     // Permite instalar la app en el teléfono
